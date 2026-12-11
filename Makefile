@@ -1,9 +1,9 @@
 
 opts :=
-#opts := -D SUPPORT_SINGLE_CORE
+opts := -DSUPPORT_SINGLE_CORE
 
 ipc-bench: main.c
-	gcc -O2 -lm -lpthread main.c -o ipc-bench
+	$(CC) $(opts) -O2 -lm -lpthread main.c -o ipc-bench
 
 .PHONY: clean
 clean:
