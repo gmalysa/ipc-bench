@@ -1,3 +1,4 @@
+path_prefix = "";
 
 colors = [
 "#1b9e77";
@@ -14,7 +15,7 @@ clf; hold on;
 figure(1);
 
 for m = 1:size(modes, 2)
-  d = strcat("mode_", modes(m), "/");
+  d = strcat(path_prefix, "mode_", modes(m), "/");
 
   files = ls(d);
   for i = 1:size(files, 1)
