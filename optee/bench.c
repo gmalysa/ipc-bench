@@ -11,7 +11,11 @@
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
 
-#define ITERATIONS 100000
+#define DEFAULT_ITERATIONS 1000
+
+// Not the pTA
+#define BENCH_TA_UUID { 0x5b0b19fc, 0x0d20, 0x4365, \
+	{0x8a, 0x75, 0x2a, 0xf8, 0x6b, 0xd6, 0xd7, 0x86 } }
 
 struct perf_read_format {
 	uint64_t value;
@@ -22,6 +26,8 @@ static struct perf_read_format inst[2];
 static struct perf_read_format cycles[2];
 static struct timespec times[2];
 static int fd[2];
+
+static size_t iterations = DEFAULT_ITERATIONS;
 
 void perf_init(void) {
 	struct perf_event_attr attr;
@@ -67,14 +73,25 @@ uint64_t get_ts(struct timespec *ts) {
 }
 
 void perf_summary(void) {
-	printf("iterations %u\n", ITERATIONS);
+	printf("iterations %zu\n", iterations);
 	printf("cycles %zu, instructions %zu\n", cycles[1].value - cycles[0].value,
 		inst[1].value - inst[0].value);
 	printf("time %zu\n", get_ts(&times[1]) - get_ts(&times[0]));
 }
 
+void usage(void) {
+	printf("\n");
+	printf("  ./optee-bench [opts]\n");
+	printf("\n");
+	printf(" -t               Use the TA (default: use pTA)\n");
+	printf("\n");
+	exit(1);
+}
+
 int main(int argc, char **argv) {
-	TEEC_UUID uuid = PTA_BENCH_UUID;
+	TEEC_UUID ta_uuid = BENCH_TA_UUID;
+	TEEC_UUID pta_uuid = PTA_BENCH_UUID;
+	int use_pta = 1;
 	TEEC_Context ctx;
 	TEEC_Session session;
 	TEEC_Result res;
@@ -82,6 +99,20 @@ int main(int argc, char **argv) {
 	uint32_t origin;
 	int ret = 0;
 	size_t i;
+	int opt;
+
+	while ((opt = getopt(argc, argv, "thi:")) != -1) {
+		switch (opt) {
+		case 'h':
+			usage();
+			break;
+		case 'i':
+			iterations = strtoul(optarg, NULL, 0);
+		case 't':
+			use_pta = 0;
+			break;
+		}
+	}
 
 	perf_init();
 
@@ -92,7 +123,8 @@ int main(int argc, char **argv) {
 		goto done;
 	}
 
-	res = TEEC_OpenSession(&ctx, &session, &uuid, TEEC_LOGIN_PUBLIC, NULL, NULL, &origin);
+	res = TEEC_OpenSession(&ctx, &session, (use_pta ? &pta_uuid : &ta_uuid),
+		TEEC_LOGIN_PUBLIC, NULL, NULL, &origin);
 	if (TEEC_SUCCESS != res) {
 		printf("Failed to open TA session\n");
 		ret = 1;
@@ -101,7 +133,7 @@ int main(int argc, char **argv) {
 
 	perf_start();
 
-	for (i = 0; i < ITERATIONS; ++i) {
+	for (i = 0; i < iterations; ++i) {
 		memset(&op, 0, sizeof(op));
 		res = TEEC_InvokeCommand(&session, 0, &op, &origin);
 		if (TEEC_SUCCESS != res) {
