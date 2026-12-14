@@ -341,6 +341,7 @@ void usage(void) {
 	printf("\n");
 	printf("  ./ipc-bench [opts]\n");
 	printf("\n");
+	printf(" -t                Run timer test instead\n");
 	printf(" -f [name]         Folder prefix for output, default .\n");
 	printf(" -m [mode]         Run specific test mode, see below\n");
 	printf(" -i [num]          Repeat the test for [num] iterations\n");
@@ -355,12 +356,32 @@ void usage(void) {
 	exit(1);
 }
 
+void timer_test(void) {
+	size_t count;
+	struct timespec start;
+	struct timespec stop;
+	uint64_t total;
+
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (count = 0; count < iterations; ++count) {
+		clock_gettime(CLOCK_MONOTONIC, &stop);
+	}
+
+	total = get_ts(&stop) - get_ts(&start);
+	printf("Ran for %zu iterations in %zu ns (%f per iteration)\n", iterations,
+		total, ((double)total)/iterations);
+}
+
 int main(int argc, char **argv) {
 	char mode = 'm';
 	int opt;
+	int do_timer = 0;
 
-	while ((opt = getopt(argc, argv, "f:m:i:n:h")) != -1) {
+	while ((opt = getopt(argc, argv, "tf:m:i:n:h")) != -1) {
 		switch (opt) {
+		case 't':
+			do_timer = 1;
+			break;
 		case 'f':
 			folder = optarg;
 			break;
@@ -382,6 +403,11 @@ int main(int argc, char **argv) {
 			usage();
 			break;
 		}
+	}
+
+	if (do_timer) {
+		timer_test();
+		return 0;
 	}
 
 	printf("note that these numbers are provided for convenience but you need\n");
