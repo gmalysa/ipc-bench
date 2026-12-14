@@ -204,7 +204,7 @@ void run_sockpair_ipc_test(void) {
 		send(fd, buf, sz, 0);
 	}
 
-	size_t count;
+	size_t count = 0;
 	while (count < iterations+1) {
 		clock_gettime(CLOCK_MONOTONIC, &times[count]);
 		process_sockpair(buf, fd, check, new);
