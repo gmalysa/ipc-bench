@@ -83,6 +83,8 @@ void usage(void) {
 	printf("\n");
 	printf("  ./optee-bench [opts]\n");
 	printf("\n");
+	printf(" -h               Show this help\n");
+	printf(" -i [num]         Run for num iterations (default: 1000)\n");
 	printf(" -t               Use the TA (default: use pTA)\n");
 	printf("\n");
 	exit(1);
