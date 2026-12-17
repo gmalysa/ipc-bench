@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
 			break;
 		case 'i':
 			iterations = strtoul(optarg, NULL, 0);
+			break;
 		case 't':
 			use_pta = 0;
 			break;
