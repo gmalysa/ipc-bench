@@ -33,6 +33,9 @@
 static uint64_t iterations = DEFAULT_ITERATIONS;
 static uint64_t sz = DEFAULT_SIZE;
 
+static int do_pinning = 0;
+static int pin_second_id = 1;
+
 #define NUM_ITEMS (sz / sizeof(uint8_t))
 
 static char *folder = ".";
@@ -125,6 +128,36 @@ uint8_t process_sema(uint8_t *buf, sem_t *in, sem_t *out, uint8_t check,
 	sem_post(out);
 }
 
+/**
+ * This assumes that the system has two cores 0 and 1 which are the appropriate
+ * targets for cpu affinity. On an AMD system like a ryzen 5950x, the hyperthreaded
+ * core is at +16, so cores 0 and 1 represent different physical cores. This may or
+ * may not be true on Intel systems because I haven't looked. It also assumes that
+ * the cgroup you configured has the physical cores 0 and 1, as well as the matching
+ * SMT cores 16 and 17 in the group so that there is nothing else running on those
+ * cores for the best case numbers
+ */
+void set_cpu_core(int id, int is_thread) {
+	int pid = 0;
+	cpu_set_t cpus;
+
+	if (do_pinning) {
+		CPU_ZERO(&cpus);
+
+		if (id == 1)
+			id = pin_second_id;
+
+		CPU_SET(id, &cpus);
+
+		// If both threads set affinity with the pid rather than with 0 they get put
+		// on the same core which breaks the spinlocks
+		if (!is_thread)
+			pid = getpid();
+
+		sched_setaffinity(0, sizeof(cpu_set_t), &cpus);
+	}
+}
+
 void run_shm_ipc_test(void) {
 	pid_t pid;
 	uint8_t *buf;
@@ -146,6 +179,7 @@ void run_shm_ipc_test(void) {
 	else
 		id = 0;
 
+	set_cpu_core(id, 0);
 	process_shm(buf, id, 1-id);
 
 	times = calloc(iterations+1, sizeof(*times));
@@ -194,6 +228,8 @@ void run_sockpair_ipc_test(void) {
 		new = 1;
 	}
 
+	set_cpu_core(check, 0);
+
 	struct timespec *times = calloc(iterations+1, sizeof(*times));
 	if (!times) {
 		printf("calloc failure in %d, kill the other process too\n", getpid());
@@ -230,6 +266,8 @@ void *shm_thread(void *arg) {
 	struct thread_info *info = arg;
 	uint8_t *buf = info->buf;
 	uint8_t id = info->id;
+
+	set_cpu_core(id, 1);
 
 	times = calloc(iterations+1, sizeof(*times));
 	if (!times) {
@@ -284,6 +322,8 @@ void *shm_thread_sema(void *arg) {
 	uint8_t id = info->id;
 	sem_t *in = info->in;
 	sem_t *out = info->out;
+
+	set_cpu_core(info->id, 1);
 
 	times = calloc(iterations+1, sizeof(*times));
 	if (!times) {
@@ -342,6 +382,9 @@ void usage(void) {
 	printf("  ./ipc-bench [opts]\n");
 	printf("\n");
 	printf(" -t                Run timer test instead\n");
+	printf(" -c [cgroup]       Reassign process to the named cgroup before testing\n");
+	printf(" -p [id]           Pin second thread/process to core [id]. The first will be\n");
+	printf("                   pinned to core 0 if this and -c are present\n");
 	printf(" -f [name]         Folder prefix for output, default .\n");
 	printf(" -m [mode]         Run specific test mode, see below\n");
 	printf(" -i [num]          Repeat the test for [num] iterations\n");
@@ -373,12 +416,23 @@ void timer_test(void) {
 }
 
 int main(int argc, char **argv) {
+	char *cgroup;
+	int use_cgroup = 0;
 	char mode = 'm';
 	int opt;
 	int do_timer = 0;
 
-	while ((opt = getopt(argc, argv, "tf:m:i:n:h")) != -1) {
+	while ((opt = getopt(argc, argv, "c:p:tf:m:i:n:h")) != -1) {
 		switch (opt) {
+		case 'c':
+			use_cgroup = 1;
+			cgroup = optarg;
+			break;
+		case 'p':
+			do_pinning = 1;
+			pin_second_id = atoi(optarg);
+			printf("pinning to cores 0 and %d\n", pin_second_id);
+			break;
 		case 't':
 			do_timer = 1;
 			break;
@@ -408,6 +462,23 @@ int main(int argc, char **argv) {
 	if (do_timer) {
 		timer_test();
 		return 0;
+	}
+
+	if (use_cgroup) {
+		char path[128];
+		int process_id = getpid();
+		FILE *cgroupfp;
+		snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cgroup.procs", cgroup);
+		cgroupfp = fopen(path, "wb");
+
+		if (!cgroupfp) {
+			printf("Unable to open cgroup for `%s`\n", path);
+			exit(1);
+		}
+
+		printf("Restricting to cgroup %s\n", cgroup);
+		fprintf(cgroupfp, "%d\n", process_id);
+		fclose(cgroupfp);
 	}
 
 	printf("note that these numbers are provided for convenience but you need\n");
