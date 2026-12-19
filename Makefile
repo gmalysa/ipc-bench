@@ -1,5 +1,4 @@
 
-opts :=
 opts := -DSUPPORT_SINGLE_CORE
 
 ipc-bench: main.c
