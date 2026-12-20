@@ -3,7 +3,7 @@
 TRIALS=10
 
 for size in 64 128 256 512 1024 2048 4096 8192; do
-	for mode in m p t x; do
+	for mode in m p t x c; do
 		rm -r mode_${mode}
 		mkdir mode_${mode}
 		echo "size: ${size} mode: ${mode}"

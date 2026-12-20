@@ -1,7 +1,7 @@
 path_prefix = "data/ryzen-single";
 
-modes = ["m", "p", "t", "x"];
-labels = {'shm atomic ipc', 'sockpair ipc', 'shm atomic threads', 'sema threads'};
+modes = ["m", "p", "t", "x", "c"];
+labels = {'shm atomic ipc', 'sockpair ipc', 'shm atomic threads', 'sema threads', 'condvar threads'};
 
 medians = [];
 
@@ -47,6 +47,7 @@ colors = [
 "#d95f02";
 "#7570b3";
 "#e7298a";
+"#66a61e";
 ];
 
 figure(1); clf;
@@ -56,6 +57,9 @@ for i = 1:length(modes)
   handles(1, i) = plot(sizes, Y(:, i), 'Color', colors(i,:), 'LineWidth', 2);
   handles(2, i) = plot(sizes, Ystar(:, i), 'Color', colors(i,:), 'LineWidth', 2, 'LineStyle', ':');
 end
-L = legend(handles(1, :), labels);
+L = legend(handles(1, :), labels, 'Location', 'southeast');
 set(L, 'FontSize', 13);
 grid on; grid minor;
+title('Data Size vs. Iteration time per IPC, real vs estimated', 'FontSize', 16);
+xlabel('Data size (bytes)', 'FontSize', 14);
+ylabel('Iteration time (ns)', 'FontSize', 14);

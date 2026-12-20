@@ -105,7 +105,7 @@ void process_sockpair(uint8_t *buf, int fd, uint8_t check, uint8_t new) {
 	send(fd, &msg, sizeof(msg), 0);
 }
 
-uint8_t process_shm(uint8_t *buf, uint8_t check, uint8_t new) {
+void process_shm(uint8_t *buf, uint8_t check, uint8_t new) {
 	size_t i;
 
 	while (READ_ONCE(buf[0]) != check) {
@@ -118,7 +118,21 @@ uint8_t process_shm(uint8_t *buf, uint8_t check, uint8_t new) {
 	WRITE_ONCE(buf[0], new);
 }
 
-uint8_t process_sema(uint8_t *buf, sem_t *in, sem_t *out, uint8_t check,
+void process_condvar(uint8_t *buf, pthread_cond_t *cond, pthread_mutex_t *mutex,
+	uint8_t check, uint8_t new)
+{
+	pthread_mutex_lock(mutex);
+	while (READ_ONCE(buf[0]) != check) {
+		pthread_cond_wait(cond, mutex);
+	}
+
+	process_buffer(buf, check, new);
+	WRITE_ONCE(buf[0], new);
+	pthread_cond_signal(cond);
+	pthread_mutex_unlock(mutex);
+}
+
+void process_sema(uint8_t *buf, sem_t *in, sem_t *out, uint8_t check,
 	uint8_t new)
 {
 	size_t i;
@@ -256,6 +270,8 @@ struct thread_info {
 	uint8_t *buf;
 	uint8_t id;
 	pthread_t tid;
+	pthread_cond_t *cond;
+	pthread_mutex_t *mutex;
 	sem_t *in;
 	sem_t *out;
 };
@@ -291,7 +307,7 @@ void *shm_thread(void *arg) {
 }
 
 void run_shm_thread_test(void) {
-	uint8_t *buf = calloc(1, sz*sizeof(*buf));
+	uint8_t *buf = calloc(sz, sizeof(*buf));
 	struct thread_info me = {
 		.buf = buf,
 		.id = 0,
@@ -346,7 +362,7 @@ void *shm_thread_sema(void *arg) {
 }
 
 void run_shm_thread_sema_test(void) {
-	uint8_t *buf = calloc(1, sz*sizeof(*buf));
+	uint8_t *buf = calloc(sz, sizeof(*buf));
 	sem_t sem[2];
 	struct thread_info me = {
 		.buf = buf,
@@ -377,6 +393,65 @@ void run_shm_thread_sema_test(void) {
 	pthread_join(you.tid, &result);
 }
 
+void *shm_thread_condvar(void *arg) {
+	size_t count;
+	struct timespec *times;
+	struct thread_info *info = arg;
+	uint8_t *buf = info->buf;
+	uint8_t id = info->id;
+
+	set_cpu_core(info->id, 1);
+
+	times = calloc(iterations+1, sizeof(*times));
+	if (!times) {
+		printf("calloc failure in thread\n");
+		exit(1);
+	}
+
+	process_condvar(buf, info->cond, info->mutex, id, 1-id);
+
+	count = 0;
+	while (count < iterations+1) {
+		clock_gettime(CLOCK_MONOTONIC, &times[count]);
+		process_condvar(buf, info->cond, info->mutex, id, 1-id);
+		count += 1;
+	}
+
+	dump_times("shm_thread_condvar", times, id);
+	free(times);
+	return NULL;
+}
+
+void run_thread_condvar_test(void) {
+	uint8_t *buf = calloc(sz, sizeof(*buf));
+	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+	struct thread_info me = {
+		.buf = buf,
+		.id = 0,
+		.cond = &cond,
+		.mutex = &mutex,
+	};
+	struct thread_info you = {
+		.buf = buf,
+		.id = 1,
+		.cond = &cond,
+		.mutex = &mutex,
+	};
+	void *result;
+
+	if (!buf) {
+		printf("buf allocation failure\n");
+		exit(1);
+	}
+
+	pthread_create(&me.tid, NULL, shm_thread_condvar, &me);
+	pthread_create(&you.tid, NULL, shm_thread_condvar, &you);
+
+	pthread_join(me.tid, &result);
+	pthread_join(you.tid, &result);
+}
+
 void usage(void) {
 	printf("\n");
 	printf("  ./ipc-bench [opts]\n");
@@ -395,6 +470,7 @@ void usage(void) {
 	printf("    p - sockpair ipc test between two processes (send/recv)\n");
 	printf("    t - shared memory test between two threads (atomic counter)\n");
 	printf("    x - shared memory test between two threads (semaphore)\n");
+	printf("    c - shared memory test between two threads (condvar+mutex)\n");
 	printf("\n");
 	exit(1);
 }
@@ -498,6 +574,9 @@ int main(int argc, char **argv) {
 		break;
 	case 'x':
 		run_shm_thread_sema_test();
+		break;
+	case 'c':
+		run_thread_condvar_test();
 		break;
 	default:
 		printf("invalid mode selected please try again\n");

@@ -5,10 +5,11 @@ colors = [
 "#d95f02";
 "#7570b3";
 "#e7298a";
+"#66a61e";
 ];
 
-modes = ["m", "p", "t", "x"];
-labels = {'shm atomic ipc', 'sockpair ipc', 'shm atomic threads', 'sema threads'};
+modes = ["m", "p", "t", "x", "c"];
+labels = {'shm atomic ipc', 'sockpair ipc', 'shm atomic threads', 'sema threads', 'condvar threads'};
 handles = zeros(size(modes, 2), 1);
 
 clf; hold on;
