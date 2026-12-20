@@ -1,6 +1,6 @@
 #!/bin/bash
 
-TRIALS=3
+TRIALS=10
 
 for size in 64 128 256 512 1024 2048 4096 8192; do
 	for mode in m p t x; do
