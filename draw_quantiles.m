@@ -1,4 +1,4 @@
-path_prefix = "data/sc598/8192/";
+path_prefix = "data/ryzen-isolate/8192";
 
 colors = [
 "#1b9e77";
@@ -16,7 +16,7 @@ figure(1);
 medians = [];
 
 for m = 1:size(modes, 2)
-  d = strcat(path_prefix, "mode_", modes(m), "/");
+  d = strcat(path_prefix, "/mode_", modes(m), "/");
 
   files = ls(d);
   local_medians = zeros(1, size(files, 1));
@@ -28,10 +28,11 @@ for m = 1:size(modes, 2)
   medians = [medians; local_medians];
 end
 
-title('Processing Time inverse-CDF (4k element buffer)');
-xlabel('Sample');
-ylabel('Iteration Time (ns)');
-legend(handles, labels);
+title('Processing Time inverse-CDF (fixed size buffer)', 'FontSize', 16);
+xlabel('Sample', 'FontSize', 14);
+ylabel('Iteration Time (ns)', 'FontSize', 14);
+L = legend(handles, labels);
+set(L, 'FontSize', 13);
 grid on; grid minor;
 
 mean(medians, 2)
