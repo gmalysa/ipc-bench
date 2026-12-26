@@ -53,6 +53,7 @@ static uint64_t sz = DEFAULT_SIZE;
 static int do_pinning = 0;
 static int pin_second_id = 1;
 static int use_single = 0;
+static int set_sched_rr = 0;
 
 #define NUM_ITEMS (sz / sizeof(uint8_t))
 
@@ -193,6 +194,12 @@ void set_cpu_core(struct thread_info *info) {
 	int id = info->id;
 	int pid = info->type;
 	cpu_set_t cpus;
+
+	if (set_sched_rr) {
+		struct sched_param sp;
+		sp.sched_priority = 50;
+		sched_setscheduler(pid, SCHED_RR, &sp);
+	}
 
 	if (do_pinning) {
 		CPU_ZERO(&cpus);
@@ -381,6 +388,7 @@ void usage(void) {
 	printf("\n");
 	printf(" -t                Run timer test instead\n");
 	printf(" -s                Use single cpu model (only applies to spinlock in shared memory modes\n");
+	printf(" -r                Use SCHED_RR instead of default\n");
 	printf(" -c [cgroup]       Reassign process to the named cgroup before testing\n");
 	printf(" -p [id]           Pin second thread/process to core [id]. The first will be\n");
 	printf("                   pinned to core 0 if this and -c are present\n");
@@ -422,7 +430,7 @@ int main(int argc, char **argv) {
 	int opt;
 	int do_timer = 0;
 
-	while ((opt = getopt(argc, argv, "c:p:tf:m:i:n:hs")) != -1) {
+	while ((opt = getopt(argc, argv, "c:p:tf:m:i:n:hsr")) != -1) {
 		switch (opt) {
 		case 'c':
 			use_cgroup = 1;
@@ -452,6 +460,9 @@ int main(int argc, char **argv) {
 			break;
 		case 's':
 			use_single = 1;
+			break;
+		case 'r':
+			set_sched_rr = 1;
 			break;
 		default:
 			printf("invalid argument: %c\n", opt);
