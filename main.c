@@ -28,6 +28,23 @@
 #define READ_ONCE(p) (*((volatile typeof(p) *)(&p)))
 #define WRITE_ONCE(p, v) (*((volatile typeof(p) *)&p) = v)
 
+struct thread_info {
+	uint8_t *buf;
+	struct timespec *times[2];
+	void (*wait)(struct thread_info *);
+	void (*signal)(struct thread_info *);
+	const char *name;
+	int data_pid;
+	int type;
+	uint8_t id;
+	pthread_t tid;
+	pthread_cond_t *cond;
+	pthread_mutex_t *mutex;
+	sem_t *in;
+	sem_t *out;
+	int fd;
+};
+
 #define DEFAULT_ITERATIONS 1000
 #define DEFAULT_SIZE 4096
 static uint64_t iterations = DEFAULT_ITERATIONS;
@@ -35,6 +52,7 @@ static uint64_t sz = DEFAULT_SIZE;
 
 static int do_pinning = 0;
 static int pin_second_id = 1;
+static int use_single = 0;
 
 #define NUM_ITEMS (sz / sizeof(uint8_t))
 
@@ -44,42 +62,53 @@ uint64_t get_ts(struct timespec *ts) {
 	return ts->tv_sec * 1000000000 + ts->tv_nsec;
 }
 
-void dump_times(const char *label, struct timespec *times, uint8_t extra) {
+void dump_times(struct thread_info *info) {
 	size_t count;
 	char *fname;
 	int res;
 
-	res = asprintf(&fname, "%s/%s_%d-%d.txt", folder, label, getpid(), extra);
+	res = asprintf(&fname, "%s/%s_%d-%d.txt", folder, info->name, info->data_pid, info->id);
 	(void)res;
 
 	FILE *fp = fopen(fname, "wb");
-	for (count = 0; count < iterations; ++count) {
-		fprintf(fp, "%zu,", get_ts(&times[count+1]) - get_ts(&times[count]));
+	for (count = 0; count < iterations+1; ++count) {
+		fprintf(fp, "%zu,", get_ts(&info->times[0][count]));
 	}
+	fprintf(fp, "\n");
+	for (count = 0; count < iterations+1; ++count) {
+		fprintf(fp, "%zu,", get_ts(&info->times[1][count]));
+	}
+	fprintf(fp, "\n");
 	fclose(fp);
 	free(fname);
+}
 
-	char *avgstr;
+void init_thread_info(struct thread_info *t, const char *name, uint8_t *buf,
+	uint8_t id, int is_thread, int data_pid,
+	void (*wait)(struct thread_info *),
+	void (*signal)(struct thread_info *))
+{
+	memset(t, 0, sizeof(*t));
 
-	double avg = (get_ts(&times[iterations]) - get_ts(&times[0]))*1./(iterations);
-	res = asprintf(&avgstr, "avg %f ns", avg);
-	(void)res;
+	t->name = name;
+	t->buf = buf;
+	t->id = id;
+	t->wait = wait;
+	t->signal = signal;
+	t->data_pid = data_pid;
 
-	double acc = 0.0;
-	for (size_t i = 1; i < iterations+1; ++i) {
-		double delta = get_ts(&times[i]) - get_ts(&times[i-1]);
-		double incr = delta - avg;
-		acc += incr*incr;
+	// when we use sched_setaffinity we need to either adjust the
+	// entire pid or just the current thread. Default 0 (from memset)
+	// is just the current thread, used in most variants
+	if (!is_thread)
+		t->type = getpid();
+
+	t->times[0] = calloc(iterations+1, sizeof(*t->times[0]));
+	t->times[1] = calloc(iterations+1, sizeof(*t->times[1]));
+	if (!t->times[0] || !t->times[1]) {
+		printf("unable to allocate timing structures\n");
+		exit(1);
 	}
-
-	char *varstr;
-	// note: sample variance / n-1
-	res = asprintf(&varstr, "stddev %f ns", sqrt(acc / (iterations-1)));
-	(void)res;
-	printf("%s, %s\n", avgstr, varstr);
-
-	free(varstr);
-	free(avgstr);
 }
 
 /**
@@ -98,48 +127,57 @@ void process_buffer(uint8_t *buf, uint8_t check, uint8_t new) {
 	}
 }
 
-void process_sockpair(uint8_t *buf, int fd, uint8_t check, uint8_t new) {
+void sockpair_wait(struct thread_info *info) {
 	uint32_t msg = 0;
-	recv(fd, &msg, sizeof(msg), 0);
-	process_buffer(buf, check, new);
-	send(fd, &msg, sizeof(msg), 0);
+	recv(info->fd, &msg, sizeof(msg), 0);
 }
 
-void process_shm(uint8_t *buf, uint8_t check, uint8_t new) {
-	size_t i;
+void sockpair_signal(struct thread_info *info) {
+	uint32_t msg = 0;
+	send(info->fd, &msg, sizeof(msg), 0);
+}
+
+void shm_wait(struct thread_info *info) {
+	uint8_t *buf = info->buf;
+	uint8_t check = info->id;
+
+	while (READ_ONCE(buf[0]) != check)
+		;
+}
+
+void shm_yield_wait(struct thread_info *info) {
+	uint8_t *buf = info->buf;
+	uint8_t check = info->id;
 
 	while (READ_ONCE(buf[0]) != check) {
-#ifdef SUPPORT_SINGLE_CORE
 		sched_yield();
-#endif
 	}
-
-	process_buffer(buf, check, new);
-	WRITE_ONCE(buf[0], new);
 }
 
-void process_condvar(uint8_t *buf, pthread_cond_t *cond, pthread_mutex_t *mutex,
-	uint8_t check, uint8_t new)
-{
-	pthread_mutex_lock(mutex);
-	while (READ_ONCE(buf[0]) != check) {
-		pthread_cond_wait(cond, mutex);
-	}
-
-	process_buffer(buf, check, new);
-	WRITE_ONCE(buf[0], new);
-	pthread_cond_signal(cond);
-	pthread_mutex_unlock(mutex);
+void shm_signal(struct thread_info *info) {
+	uint8_t *buf = info->buf;
+	WRITE_ONCE(buf[0], 1-info->id);
 }
 
-void process_sema(uint8_t *buf, sem_t *in, sem_t *out, uint8_t check,
-	uint8_t new)
-{
-	size_t i;
+void sema_wait(struct thread_info *info) {
+	sem_wait(info->in);
+}
 
-	sem_wait(in);
-	process_buffer(buf, check, new);
-	sem_post(out);
+void sema_signal(struct thread_info *info) {
+	sem_post(info->out);
+}
+
+void condvar_wait(struct thread_info *info) {
+	pthread_mutex_lock(info->mutex);
+	while (READ_ONCE(info->buf[0]) != info->id) {
+		pthread_cond_wait(info->cond, info->mutex);
+	}
+}
+
+void condvar_signal(struct thread_info *info) {
+	WRITE_ONCE(info->buf[0], 1-info->id);
+	pthread_cond_signal(info->cond);
+	pthread_mutex_unlock(info->mutex);
 }
 
 /**
@@ -151,8 +189,9 @@ void process_sema(uint8_t *buf, sem_t *in, sem_t *out, uint8_t check,
  * SMT cores 16 and 17 in the group so that there is nothing else running on those
  * cores for the best case numbers
  */
-void set_cpu_core(int id, int is_thread) {
-	int pid = 0;
+void set_cpu_core(struct thread_info *info) {
+	int id = info->id;
+	int pid = info->type;
 	cpu_set_t cpus;
 
 	if (do_pinning) {
@@ -162,64 +201,64 @@ void set_cpu_core(int id, int is_thread) {
 			id = pin_second_id;
 
 		CPU_SET(id, &cpus);
-
-		// If both threads set affinity with the pid rather than with 0 they get put
-		// on the same core which breaks the spinlocks
-		if (!is_thread)
-			pid = getpid();
-
-		sched_setaffinity(0, sizeof(cpu_set_t), &cpus);
+		sched_setaffinity(pid, sizeof(cpu_set_t), &cpus);
 	}
 }
 
+void process(struct thread_info *info) {
+	struct timespec *signal = info->times[0];
+	struct timespec *wake = info->times[1];
+	size_t count = 0;
+
+	set_cpu_core(info);
+
+	while (count < iterations+1) {
+		info->wait(info);
+		clock_gettime(CLOCK_MONOTONIC, &wake[count]);
+		process_buffer(info->buf, info->id, 1-info->id);
+		clock_gettime(CLOCK_MONOTONIC, &signal[count]);
+		info->signal(info);
+		count += 1;
+	}
+
+	dump_times(info);
+}
+
 void run_shm_ipc_test(void) {
-	pid_t pid;
-	uint8_t *buf;
+	pid_t pid, data_pid;
+	void (*sel_wait)(struct thread_info *) = shm_wait;
 	uint8_t id;
 	size_t count;
-	struct timespec *times;
+	uint8_t *buf;
+	struct thread_info me;
 
 	buf = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (!buf)
 		perror("mmap failure");
 
 	memset(buf, 0, sz*sizeof(*buf));
+	if (use_single)
+		sel_wait = shm_yield_wait;
 
+	data_pid = getpid();
 	pid = fork();
-	printf("process id %d\n", getpid());
-
 	if (0 == pid)
 		id = 1;
 	else
 		id = 0;
 
-	set_cpu_core(id, 0);
-	process_shm(buf, id, 1-id);
-
-	times = calloc(iterations+1, sizeof(*times));
-	if (!times) {
-		printf("calloc failure in %d, kill the other process too\n", getpid());
-		exit(1);
-	}
-
-	count = 0;
-	while (count < iterations+1) {
-		clock_gettime(CLOCK_MONOTONIC, &times[count]);
-		process_shm(buf, id, 1-id);
-		count += 1;
-	}
-
-	dump_times("shm_ipc", times, 0);
-	free(times);
+	init_thread_info(&me, "ipc_shm", buf, id, 0, data_pid, sel_wait, shm_signal);
+	process(&me);
 	munmap(buf, sz);
 }
 
 void run_sockpair_ipc_test(void) {
-	pid_t pid;
+	pid_t pid, data_pid;
 	uint8_t *buf;
 	int sv[2];
+	uint8_t id;
 	int fd;
-	uint8_t check, new;
+	struct thread_info me;
 
 	buf = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (!buf)
@@ -230,226 +269,110 @@ void run_sockpair_ipc_test(void) {
 		exit(1);
 	}
 
+	data_pid = getpid();
 	pid = fork();
 	if (0 == pid) {
 		fd = sv[0];
-		check = 1;
-		new = 0;
+		id = 1;
 	}
 	else {
 		fd = sv[1];
-		check = 0;
-		new = 1;
+		id = 0;
 	}
 
-	set_cpu_core(check, 0);
+	init_thread_info(&me, "ipc_sockpair", buf, id, 0, data_pid, sockpair_wait, sockpair_signal);
 
-	struct timespec *times = calloc(iterations+1, sizeof(*times));
-	if (!times) {
-		printf("calloc failure in %d, kill the other process too\n", getpid());
-		exit(1);
-	}
+	me.fd = fd;
 
 	if (0 == pid) {
-		send(fd, buf, sz, 0);
+		sockpair_signal(&me);
 	}
 
-	size_t count = 0;
-	while (count < iterations+1) {
-		clock_gettime(CLOCK_MONOTONIC, &times[count]);
-		process_sockpair(buf, fd, check, new);
-		count += 1;
-	}
-
-	dump_times("sockpair_ipc", times, 0);
-	free(times);
+	process(&me);
 	close(fd);
 }
 
-struct thread_info {
-	uint8_t *buf;
-	uint8_t id;
-	pthread_t tid;
-	pthread_cond_t *cond;
-	pthread_mutex_t *mutex;
-	sem_t *in;
-	sem_t *out;
-};
-
-void *shm_thread(void *arg) {
-	size_t count;
-	struct timespec *times;
+void *pthread_wrapper(void *arg) {
 	struct thread_info *info = arg;
-	uint8_t *buf = info->buf;
-	uint8_t id = info->id;
-
-	set_cpu_core(id, 1);
-
-	times = calloc(iterations+1, sizeof(*times));
-	if (!times) {
-		printf("calloc failure in thread\n");
-		exit(1);
-	}
-
-	// sync thread start points
-	process_shm(buf, id, 1-id);
-
-	count = 0;
-	while (count < iterations+1) {
-		clock_gettime(CLOCK_MONOTONIC, &times[count]);
-		process_shm(buf, id, 1-id);
-		count += 1;
-	}
-
-	dump_times("shm_thread_spinlock", times, id);
-	free(times);
+	process(info);
 	return NULL;
 }
 
-void run_shm_thread_test(void) {
-	uint8_t *buf = calloc(sz, sizeof(*buf));
-	struct thread_info me = {
-		.buf = buf,
-		.id = 0,
-	};
-	struct thread_info you = {
-		.buf = buf,
-		.id = 1,
-	};
+void pthread_run(struct thread_info *me, struct thread_info *you) {
 	void *result;
 
-	if (!buf) {
-		printf("buf allocation failed\n");
-		exit(1);
-	}
-
-	pthread_create(&me.tid, NULL, shm_thread, &me);
-	pthread_create(&you.tid, NULL, shm_thread, &you);
-
-	pthread_join(me.tid, &result);
-	pthread_join(you.tid, &result);
+	pthread_create(&me->tid, NULL, pthread_wrapper, me);
+	pthread_create(&you->tid, NULL, pthread_wrapper, you);
+	pthread_join(me->tid, &result);
+	pthread_join(you->tid, &result);
 }
 
-void *shm_thread_sema(void *arg) {
-	size_t count;
-	struct timespec *times;
-	struct thread_info *info = arg;
-	uint8_t *buf = info->buf;
-	uint8_t id = info->id;
-	sem_t *in = info->in;
-	sem_t *out = info->out;
-
-	set_cpu_core(info->id, 1);
-
-	times = calloc(iterations+1, sizeof(*times));
-	if (!times) {
-		printf("calloc failure in thread\n");
-		exit(1);
-	}
-
-	process_sema(buf, in, out, id, 1-id);
-
-	count = 0;
-	while (count < iterations+1) {
-		clock_gettime(CLOCK_MONOTONIC, &times[count]);
-		process_sema(buf, in, out, id, 1-id);
-		count += 1;
-	}
-
-	dump_times("shm_thread_sema", times, id);
-	free(times);
-	return NULL;
-}
-
-void run_shm_thread_sema_test(void) {
+void run_thread_shm_test(void) {
 	uint8_t *buf = calloc(sz, sizeof(*buf));
-	sem_t sem[2];
-	struct thread_info me = {
-		.buf = buf,
-		.id = 0,
-		.in = &sem[0],
-		.out = &sem[1],
-	};
-	struct thread_info you = {
-		.buf = buf,
-		.id = 1,
-		.in = &sem[1],
-		.out = &sem[0],
-	};
-	void *result;
-
-	if (!buf) {
-		printf("buf allocation failed\n");
-		exit(1);
-	}
-
-	sem_init(&sem[0], 0, 1);
-	sem_init(&sem[1], 0, 0);
-
-	pthread_create(&me.tid, NULL, shm_thread_sema, &me);
-	pthread_create(&you.tid, NULL, shm_thread_sema, &you);
-
-	pthread_join(me.tid, &result);
-	pthread_join(you.tid, &result);
-}
-
-void *shm_thread_condvar(void *arg) {
-	size_t count;
-	struct timespec *times;
-	struct thread_info *info = arg;
-	uint8_t *buf = info->buf;
-	uint8_t id = info->id;
-
-	set_cpu_core(info->id, 1);
-
-	times = calloc(iterations+1, sizeof(*times));
-	if (!times) {
-		printf("calloc failure in thread\n");
-		exit(1);
-	}
-
-	process_condvar(buf, info->cond, info->mutex, id, 1-id);
-
-	count = 0;
-	while (count < iterations+1) {
-		clock_gettime(CLOCK_MONOTONIC, &times[count]);
-		process_condvar(buf, info->cond, info->mutex, id, 1-id);
-		count += 1;
-	}
-
-	dump_times("shm_thread_condvar", times, id);
-	free(times);
-	return NULL;
-}
-
-void run_thread_condvar_test(void) {
-	uint8_t *buf = calloc(sz, sizeof(*buf));
-	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
-	struct thread_info me = {
-		.buf = buf,
-		.id = 0,
-		.cond = &cond,
-		.mutex = &mutex,
-	};
-	struct thread_info you = {
-		.buf = buf,
-		.id = 1,
-		.cond = &cond,
-		.mutex = &mutex,
-	};
-	void *result;
+	void (*sel_wait)(struct thread_info *) = shm_wait;
+	struct thread_info me;
+	struct thread_info you;
 
 	if (!buf) {
 		printf("buf allocation failure\n");
 		exit(1);
 	}
 
-	pthread_create(&me.tid, NULL, shm_thread_condvar, &me);
-	pthread_create(&you.tid, NULL, shm_thread_condvar, &you);
+	if (use_single)
+		sel_wait = shm_yield_wait;
 
-	pthread_join(me.tid, &result);
-	pthread_join(you.tid, &result);
+	init_thread_info(&me, "thread_shm", buf, 0, 1, getpid(), sel_wait, shm_signal);
+	init_thread_info(&you, "thread_shm", buf, 1, 1, getpid(), sel_wait, shm_signal);
+
+	pthread_run(&me, &you);
+}
+
+void run_thread_sema_test(void) {
+	uint8_t *buf = calloc(sz, sizeof(*buf));
+	sem_t sem[2];
+	struct thread_info me;
+	struct thread_info you;
+
+	if (!buf) {
+		printf("buf allocation failure\n");
+		exit(1);
+	}
+
+	sem_init(&sem[0], 0, 1);
+	sem_init(&sem[1], 0, 0);
+
+	init_thread_info(&me, "thread_sema", buf, 0, 1, getpid(), sema_wait, sema_signal);
+	init_thread_info(&you, "thread_sema", buf, 1, 1, getpid(), sema_wait, sema_signal);
+
+	me.in = &sem[0];
+	me.out = &sem[1];
+	you.in = &sem[1];
+	you.out = &sem[0];
+
+	pthread_run(&me, &you);
+}
+
+void run_thread_condvar_test(void) {
+	uint8_t *buf = calloc(sz, sizeof(*buf));
+	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+	struct thread_info me;
+	struct thread_info you;
+
+	if (!buf) {
+		printf("buf allocation failure\n");
+		exit(1);
+	}
+
+	init_thread_info(&me, "thread_condvar", buf, 0, 1, getpid(), condvar_wait, condvar_signal);
+	init_thread_info(&you, "thread_condvar", buf, 1, 1, getpid(), condvar_wait, condvar_signal);
+
+	me.cond = &cond;
+	me.mutex = &mutex;
+	you.cond = &cond;
+	you.mutex = &mutex;
+
+	pthread_run(&me, &you);
 }
 
 void usage(void) {
@@ -457,6 +380,7 @@ void usage(void) {
 	printf("  ./ipc-bench [opts]\n");
 	printf("\n");
 	printf(" -t                Run timer test instead\n");
+	printf(" -s                Use single cpu model (only applies to spinlock in shared memory modes\n");
 	printf(" -c [cgroup]       Reassign process to the named cgroup before testing\n");
 	printf(" -p [id]           Pin second thread/process to core [id]. The first will be\n");
 	printf("                   pinned to core 0 if this and -c are present\n");
@@ -498,7 +422,7 @@ int main(int argc, char **argv) {
 	int opt;
 	int do_timer = 0;
 
-	while ((opt = getopt(argc, argv, "c:p:tf:m:i:n:h")) != -1) {
+	while ((opt = getopt(argc, argv, "c:p:tf:m:i:n:hs")) != -1) {
 		switch (opt) {
 		case 'c':
 			use_cgroup = 1;
@@ -525,6 +449,9 @@ int main(int argc, char **argv) {
 		case 'n':
 			sz = strtoul(optarg, NULL, 0);
 			printf("using %lu alloc size\n", sz);
+			break;
+		case 's':
+			use_single = 1;
 			break;
 		default:
 			printf("invalid argument: %c\n", opt);
@@ -557,10 +484,7 @@ int main(int argc, char **argv) {
 		fclose(cgroupfp);
 	}
 
-	printf("note that these numbers are provided for convenience but you need\n");
-	printf("to look at a histogram of the csv data produced in the output file\n");
-	printf("to understand why they are not meaningful.\n");
-	printf("hint: the data is multi-modal\n");
+	printf("running...\n");
 
 	switch (mode) {
 	case 'm':
@@ -570,10 +494,10 @@ int main(int argc, char **argv) {
 		run_sockpair_ipc_test();
 		break;
 	case 't':
-		run_shm_thread_test();
+		run_thread_shm_test();
 		break;
 	case 'x':
-		run_shm_thread_sema_test();
+		run_thread_sema_test();
 		break;
 	case 'c':
 		run_thread_condvar_test();
