@@ -1,4 +1,5 @@
-path_prefix = "data/ryzen-isolate/8192";
+path_prefix = "data/ryzen-single/128";
+percentile = 50;
 
 colors = [
 "#1b9e77";
@@ -9,7 +10,7 @@ colors = [
 ];
 
 modes = ["m", "p", "t", "x", "c"];
-labels = {'shm atomic ipc', 'sockpair ipc', 'shm atomic threads', 'sema threads', 'condvar threads'};
+labels = {'ipc shm spinlock', 'ipc sockpair', 'threads shm spinlock', 'threads semaphores', 'threads mutex+condvar'};
 handles = zeros(size(modes, 2), 1);
 
 clf; hold on;
@@ -20,11 +21,16 @@ for m = 1:size(modes, 2)
   d = strcat(path_prefix, "/mode_", modes(m), "/");
 
   files = ls(d);
-  local_medians = zeros(1, size(files, 1));
+  local_medians = [];
   for i = 1:size(files, 1)
-    data = csvread(strcat(d, files(i, :)));
-    handles(m) = plot(sort(data), "Color", colors(m,:), "LineWidth", 2);
-    local_medians(1, i) = median(sort(data));
+    if endsWith(files(i, :), "0.txt")
+      left = csvread(strcat(d, files(i, :)));
+      right = csvread(strcat(d, strrep(files(i, :), "0.txt", "1.txt")));
+      [ipc, proc, slr, srl] = parse_data(left, right, percentile);
+      handles(m) = plot(sort(slr), "Color", colors(m,:), "LineWidth", 2);
+      handles(m) = plot(sort(srl), "Color", colors(m,:), "LineWidth", 2);
+      local_medians = [local_medians, ipc];
+    end
   end
   medians = [medians; local_medians];
 end
