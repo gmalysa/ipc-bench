@@ -72,6 +72,11 @@ void dump_times(struct thread_info *info) {
 	(void)res;
 
 	FILE *fp = fopen(fname, "wb");
+	if (!fp) {
+		printf("Unable to open output file %s", fname);
+		exit(1);
+	}
+
 	for (count = 0; count < iterations+1; ++count) {
 		fprintf(fp, "%zu,", get_ts(&info->times[0][count]));
 	}
