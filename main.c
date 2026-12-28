@@ -173,9 +173,11 @@ void condvar_wait(struct thread_info *info) {
 	while (READ_ONCE(info->buf[0]) != info->id) {
 		pthread_cond_wait(info->cond, info->mutex);
 	}
+	pthread_mutex_unlock(info->mutex);
 }
 
 void condvar_signal(struct thread_info *info) {
+	pthread_mutex_lock(info->mutex);
 	WRITE_ONCE(info->buf[0], 1-info->id);
 	pthread_cond_signal(info->cond);
 	pthread_mutex_unlock(info->mutex);
