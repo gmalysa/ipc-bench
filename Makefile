@@ -1,5 +1,4 @@
-
-opts := -DSUPPORT_SINGLE_CORE
+opts :=
 
 ipc-bench: main.c
 	$(CC) $(opts) -O2 -lm -lpthread main.c -o ipc-bench
