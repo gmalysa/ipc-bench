@@ -1,4 +1,6 @@
-path_prefix = "data/ryzen-single/128";
+buflen = 4096;
+runmode = "ryzen-single-rr";
+path_prefix = sprintf("data/%s/%d", runmode, buflen);
 percentile = 50;
 
 colors = [
@@ -24,8 +26,7 @@ for m = 1:size(modes, 2)
   local_medians = [];
   for i = 1:size(files, 1)
     if endsWith(files(i, :), "0.txt")
-      left = csvread(strcat(d, files(i, :)));
-      right = csvread(strcat(d, strrep(files(i, :), "0.txt", "1.txt")));
+      [left, right] = load_pair(strcat(d, files(i, :)));
       [ipc, proc, slr, srl] = parse_data(left, right, percentile);
       handles(m) = plot(sort(slr), "Color", colors(m,:), "LineWidth", 2);
       handles(m) = plot(sort(srl), "Color", colors(m,:), "LineWidth", 2);
@@ -35,7 +36,7 @@ for m = 1:size(modes, 2)
   medians = [medians; local_medians];
 end
 
-title('Processing Time inverse-CDF (fixed size buffer)', 'FontSize', 16);
+title(sprintf("Signal-Wake Latency Quantile Function (%s, buffer %d)", runmode, buflen), 'FontSize', 16);
 xlabel('Sample', 'FontSize', 14);
 ylabel('Iteration Time (ns)', 'FontSize', 14);
 L = legend(handles, labels);
