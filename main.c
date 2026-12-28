@@ -1,12 +1,5 @@
 /**
  * Small benchmark program to measure the cost of different IPC mechanisms
- *
- * By default some of these will only work on multicore machines because they
- * employ userspace spinlocks.
- *
- * Add -D SUPPORT_SINGLE_CORE in order to insert sched_yield(), which has a small
- * static cost on multicore machines, in order to provide a poor quality userspace
- * wait
  */
 
 #define _GNU_SOURCE
