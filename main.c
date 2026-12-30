@@ -235,7 +235,6 @@ void run_shm_ipc_test(void) {
 	pid_t pid, data_pid;
 	void (*sel_wait)(struct thread_info *) = shm_wait;
 	uint8_t id;
-	size_t count;
 	uint8_t *buf;
 	struct thread_info me;
 
