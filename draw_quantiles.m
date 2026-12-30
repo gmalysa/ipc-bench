@@ -42,5 +42,7 @@ ylabel('Iteration Time (ns)', 'FontSize', 14);
 L = legend(handles, labels);
 set(L, 'FontSize', 13);
 grid on; grid minor;
+xlim([0, 10000]);
+ylim([0, 5000]);
 
 mean(medians, 2)
