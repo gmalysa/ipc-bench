@@ -13,8 +13,8 @@ fi
 size=$1
 setname=$2
 
-src_stem=/home/greg/git/ipc_profile
-dest_stem=/home/greg/git/ipc_profile/data/${setname}
+src_stem=.
+dest_stem=./data/${setname}
 
 for leaf in mode_m mode_p mode_t mode_x mode_c; do
 	mkdir -p ${dest_stem}/${size}/${leaf}
