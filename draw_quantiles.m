@@ -16,7 +16,7 @@ labels = {'ipc shm spinlock', 'ipc sockpair', 'threads shm spinlock', 'threads s
 handles = zeros(size(modes, 2), 1);
 
 clf; hold on;
-figure(1);
+figure(1, "position", [100 100 1000 675]);
 medians = [];
 
 for m = 1:size(modes, 2)
